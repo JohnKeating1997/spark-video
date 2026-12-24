@@ -145,6 +145,32 @@ The "director tone" stage from Shanyin maps to a single per-episode file:
 It captures the seven viewing decisions, imagery system, and dual-pacing
 curve. Subsequent scenes read it and stay consistent.
 
+**Required schema for `viewer.html`** (`scripts/build_viewer.py` renders only
+these four top-level keys in the Direction section; extra keys are allowed
+but won't appear in `viewer.html`):
+
+```json
+{
+  "tone_dimensions": {
+    "primary": "<main tone>",
+    "secondary": "<optional secondary tone>"
+  },
+  "director_reference": "<visual / director style reference>",
+  "audiovisual_decisions": {
+    "<decision dimension>": "<concrete visual/camera/lighting/pacing/audio rule>"
+  },
+  "imagery_system": {
+    "motifs": [
+      {
+        "name": "<recurring visual motif or key prop>",
+        "meaning": "<narrative meaning>",
+        "landings": ["S01-001", "S03-002"]
+      }
+    ]
+  }
+}
+```
+
 ## Mode-aware shot generation
 
 The producer tells you the **episode mode** when invoking this skill.
