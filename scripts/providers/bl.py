@@ -5,9 +5,11 @@
 """
 bl provider — subprocess wrapper around `./scripts/bl video generate|ref|edit`.
 
-Covers happyhorse-1.0-{t2v,i2v,r2v} and wan2.6-{t2v,r2v}. Wan 2.7 features
-(precise first_frame chain bridging, negative_prompt, prompt_extend) require
-the dashscope_wan27 provider — see scripts/providers/dashscope_wan27.py.
+Uses `bl`'s active profile / built-in default model (happywan in bl >= 2.27),
+and also supports explicit overrides such as wan3.0-video or happyhorse-1.1-*
+via `extra["model"]` or `SPARK_VIDEO_BL_MODEL`. Wan 2.7 features (precise
+first_frame chain bridging, negative_prompt, prompt_extend) require the
+dashscope_wan27 provider — see scripts/providers/dashscope_wan27.py.
 
 Public API:
     render(kind, prompt, media, voice, duration, out_path, extra) -> dict
@@ -111,9 +113,22 @@ def _json_stdout(proc: subprocess.CompletedProcess) -> dict:
     return data
 
 
-def _wait_and_download(task_id: str, out_path: Path, *, timeout_s: int) -> None:
+def _wait_and_download(
+    task_id: str,
+    out_path: Path,
+    *,
+    timeout_s: int,
+    base_url: str | None = None,
+    config: str | None = None,
+) -> None:
     deadline = time.time() + timeout_s
     poll_s = int(os.environ.get("SPARK_VIDEO_RENDER_POLL_S", "15"))
+
+    follow_up_flags: list[str] = []
+    if base_url:
+        follow_up_flags += ["--base-url", str(base_url)]
+    if config:
+        follow_up_flags += ["--config", str(config)]
 
     while True:
         if time.time() > deadline:
@@ -121,11 +136,18 @@ def _wait_and_download(task_id: str, out_path: Path, *, timeout_s: int) -> None:
 
         proc = _run(
             [*_bl_cmd(), "--output", "json", "video", "task", "get",
-             "--task-id", task_id],
+             "--task-id", task_id, *follow_up_flags],
             timeout=60,
         )
         data = _json_stdout(proc)
-        status = str(data.get("task_status") or data.get("status") or "").upper()
+        output_obj = data.get("output") if isinstance(data.get("output"), dict) else {}
+        status = str(
+            data.get("task_status")
+            or data.get("status")
+            or output_obj.get("task_status")
+            or output_obj.get("status")
+            or ""
+        ).upper()
         if status in {"SUCCEEDED", "SUCCESS", "FINISHED", "COMPLETED"}:
             break
         if status in {"FAILED", "FAILURE", "CANCELED", "CANCELLED"}:
@@ -134,7 +156,7 @@ def _wait_and_download(task_id: str, out_path: Path, *, timeout_s: int) -> None:
 
     _run(
         [*_bl_cmd(), "--output", "json", "video", "download",
-         "--task-id", task_id, "--out", str(out_path)],
+         "--task-id", task_id, "--out", str(out_path), *follow_up_flags],
         timeout=300,
     )
 
@@ -160,9 +182,12 @@ def render(
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Bl's t2v floor is 5s, ceiling 10–15s depending on the kind.
+    explicit_model = extra.get("model") or os.environ.get("SPARK_VIDEO_BL_MODEL")
+
+    # HappyWan accepts integer durations 2–45s; legacy models cap at 15s.
     # Clamp; caller (render_shot.py) already checks but defense in depth.
-    duration = max(2, min(15, int(duration)))
+    max_duration = 45 if (not explicit_model or str(explicit_model) == "happywan") else 15
+    duration = max(2, min(max_duration, int(duration)))
 
     cmd = _bl_cmd()
     if kind == "t2v":
@@ -191,17 +216,26 @@ def render(
     # Use async submission plus explicit task polling/download. In some
     # environments the CLI's long synchronous wait can lose the network socket
     # after a task was successfully submitted.
-    cmd += ["--no-wait"]
-    # happyhorse-1.0-t2v rejects `parameters.resolution`. Skip it for t2v —
-    # the model picks a default. Keep --resolution for i2v/r2v which do accept it.
-    if extra.get("resolution") and kind != "t2v":
+    cmd += ["--async"]
+    # Legacy happyhorse-1.0-t2v rejected `parameters.resolution`; HappyWan and
+    # newer models accept --resolution for t2v/i2v/r2v.
+    skip_t2v_resolution = (
+        kind == "t2v"
+        and explicit_model is not None
+        and str(explicit_model).startswith("happyhorse-1.0")
+    )
+    if extra.get("resolution") and not skip_t2v_resolution:
         cmd += ["--resolution", str(extra["resolution"])]
     if extra.get("ratio"):
         cmd += ["--ratio", str(extra["ratio"])]
     if extra.get("seed") is not None:
         cmd += ["--seed", str(extra["seed"])]
-    if extra.get("model"):
-        cmd += ["--model", str(extra["model"])]
+    if explicit_model:
+        cmd += ["--model", str(explicit_model)]
+    if extra.get("base_url"):
+        cmd += ["--base-url", str(extra["base_url"])]
+    if extra.get("config"):
+        cmd += ["--config", str(extra["config"])]
 
     # JSON output for parseability
     cmd = [cmd[0]] + ["--output", "json"] + cmd[1:]
@@ -210,13 +244,24 @@ def render(
     timeout_s = int(os.environ.get("SPARK_VIDEO_RENDER_TIMEOUT_S", "900"))
     proc = _run(cmd, timeout=120)
     data = _json_stdout(proc)
-    task_id = data.get("task_id")
+    output_obj = data.get("output") if isinstance(data.get("output"), dict) else {}
+    task_id = data.get("task_id") or output_obj.get("task_id")
     if not task_id:
         raise RuntimeError(
             f"bl async submit returned no task_id\nSTDOUT:\n{proc.stdout[-2000:]}"
         )
 
-    _wait_and_download(str(task_id), out_path, timeout_s=timeout_s)
+    # For HappyWan / Prime async tasks, bl requires passing back the returned
+    # base_url and config on `video task get` and `video download`.
+    follow_base_url = data.get("base_url") or extra.get("base_url")
+    follow_config = data.get("config") or extra.get("config")
+    _wait_and_download(
+        str(task_id),
+        out_path,
+        timeout_s=timeout_s,
+        base_url=str(follow_base_url) if follow_base_url else None,
+        config=str(follow_config) if follow_config else None,
+    )
     elapsed = time.time() - started
 
     if not out_path.exists():
@@ -224,7 +269,7 @@ def render(
             f"bl returned exit 0 but no video at {out_path}\nSTDOUT:\n{proc.stdout[-2000:]}"
         )
 
-    model = extra.get("model") or _infer_default_model(kind)
+    model = str(data.get("model") or explicit_model or _infer_default_model(kind))
 
     return {
         "video_path": str(out_path),
@@ -235,8 +280,4 @@ def render(
 
 
 def _infer_default_model(kind: str) -> str:
-    return {
-        "t2v": "happyhorse-1.0-t2v",
-        "i2v": "happyhorse-1.0-i2v",
-        "r2v": "happyhorse-1.0-r2v",
-    }.get(kind, "happyhorse-1.0-r2v")
+    return "happywan"
