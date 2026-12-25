@@ -286,12 +286,14 @@ def _structured_video_prompt(
     voice: str | Path | None,
     characters: list[str],
     reference_image_map: str | None = None,
+    reference_video_map: str | None = None,
     reference_audio_map: str | None = None,
 ) -> str:
     if prompt.lstrip().lower().startswith("style -"):
         return _insert_reference_maps(
             prompt,
             reference_image_map=reference_image_map,
+            reference_video_map=reference_video_map,
             reference_audio_map=reference_audio_map,
         )
 
@@ -337,6 +339,8 @@ def _structured_video_prompt(
     ]
     if reference_image_map:
         sections.append(reference_image_map)
+    if reference_video_map:
+        sections.append(reference_video_map)
     if reference_audio_map:
         sections.append(reference_audio_map)
     sections.extend([
@@ -438,6 +442,12 @@ def _ref_key(value: str | Path) -> str:
         return str(Path(value).expanduser().resolve())
     except OSError:
         return value
+
+
+def _looks_like_video_ref(value: str | Path) -> bool:
+    if isinstance(value, str) and value.startswith("data:video/"):
+        return True
+    return _ref_suffix(value) in _VIDEO_EXTS
 
 
 def _looks_like_image_ref(value: str | Path) -> bool:
@@ -727,11 +737,47 @@ def _insert_reference_audio_map(prompt: str,
     return f"{reference_audio_map}\n\n{prompt}".rstrip()
 
 
+REFERENCE_VIDEO_MAP_HEADER = "Reference video map:"
+REFERENCE_VIDEO_MAP_RULE = (
+    "The video numbers match the uploaded reference video order. Use each "
+    "reference video for motion, camera rhythm, subject dynamics, or real-scene "
+    "continuity as described in the shot prompt."
+)
+
+
+def _build_reference_video_map(
+    *,
+    media: list[str | Path],
+) -> str | None:
+    video_refs = [ref for ref in media if _looks_like_video_ref(ref)]
+    if not video_refs:
+        return None
+    lines = [REFERENCE_VIDEO_MAP_HEADER]
+    for idx, ref in enumerate(video_refs, 1):
+        name = Path(str(ref)).name
+        lines.append(
+            f"Video {idx}: Trimmed reference video ({name}). Follow its motion, "
+            "camera movement, or real-world visual dynamics where relevant."
+        )
+    lines.append(REFERENCE_VIDEO_MAP_RULE)
+    return "\n".join(lines)
+
+
+def _insert_reference_video_map(prompt: str,
+                                reference_video_map: str | None) -> str:
+    prompt = prompt.rstrip()
+    if not reference_video_map or REFERENCE_VIDEO_MAP_HEADER in prompt:
+        return prompt
+    return f"{reference_video_map}\n\n{prompt}".rstrip()
+
+
 def _insert_reference_maps(prompt: str,
                            *,
                            reference_image_map: str | None,
+                           reference_video_map: str | None = None,
                            reference_audio_map: str | None) -> str:
     prompt = _insert_reference_image_map(prompt, reference_image_map)
+    prompt = _insert_reference_video_map(prompt, reference_video_map)
     return _insert_reference_audio_map(prompt, reference_audio_map)
 
 
@@ -983,6 +1029,9 @@ def main() -> int:
         shot_id=args.shot,
         media=media,
     )
+    reference_video_map = _build_reference_video_map(
+        media=media,
+    )
     reference_audio_map = _build_reference_audio_map(
         ep_dir=ep_dir,
         shot_id=args.shot,
@@ -996,6 +1045,7 @@ def main() -> int:
         render_prompt = _insert_reference_maps(
             render_prompt,
             reference_image_map=reference_image_map,
+            reference_video_map=reference_video_map,
             reference_audio_map=reference_audio_map,
         )
     else:
@@ -1009,6 +1059,7 @@ def main() -> int:
             voice=voice,
             characters=args.characters or [],
             reference_image_map=reference_image_map,
+            reference_video_map=reference_video_map,
             reference_audio_map=reference_audio_map,
         )
     has_seedance_reference_audio = (
