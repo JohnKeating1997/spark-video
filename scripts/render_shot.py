@@ -229,6 +229,39 @@ def _shot_characters(ep_dir: Path, shot_id: str) -> list[str]:
     return []
 
 
+def _normalise_resolution(value: str | None) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if len(text) >= 2 and text[-1] in ("p", "P") and text[:-1].isdigit():
+        return text[:-1] + "P"
+    return text
+
+
+def _resolve_resolution(cli_resolution: str | None, ep_dir: Path) -> str:
+    sb_res: str | None = None
+    sb_path = ep_dir / "storyboard.json"
+    if sb_path.exists():
+        try:
+            sb_data = json.loads(sb_path.read_text(encoding="utf-8"))
+            if isinstance(sb_data, dict):
+                sb_res = sb_data.get("resolution")
+        except (json.JSONDecodeError, OSError):
+            sb_res = None
+    for candidate in (
+        cli_resolution,
+        sb_res,
+        os.environ.get("SPARK_VIDEO_RESOLUTION"),
+        os.environ.get("VIDEOGEN_DEFAULT_RESOLUTION"),
+    ):
+        norm = _normalise_resolution(candidate)
+        if norm:
+            return norm
+    return "720P"
+
+
 def _storyboard_shot(ep_dir: Path, shot_id: str) -> dict:
     sb_path = ep_dir / "storyboard.json"
     if not sb_path.exists():
@@ -791,7 +824,10 @@ def main() -> int:
                     help="prev shot's last frame (chain bridging, provider-specific)")
     ap.add_argument("--provider", default=None,
                     help="override SPARK_VIDEO_PROVIDER")
-    ap.add_argument("--resolution", default="1080P")
+    ap.add_argument("--resolution", default=None,
+                    help="video resolution override (e.g. 720P, 1080P); defaults to "
+                         "storyboard.json resolution, then SPARK_VIDEO_RESOLUTION / "
+                         "VIDEOGEN_DEFAULT_RESOLUTION / 720P")
     ap.add_argument("--ratio", default=None)
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--negative-prompt", default=None,
@@ -911,8 +947,9 @@ def main() -> int:
     clip_path = ep_dir / "clips" / f"{args.shot}-ver{version}.mp4"
     frame_path = ep_dir / "frames" / f"{args.shot}-ver{version}_last.png"
 
+    resolution = _resolve_resolution(args.resolution, ep_dir)
     extra = {
-        "resolution": args.resolution,
+        "resolution": resolution,
         "ratio": args.ratio,
         "seed": args.seed,
     }
