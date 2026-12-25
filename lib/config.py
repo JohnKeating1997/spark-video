@@ -76,7 +76,11 @@ class Settings:
             ).strip().rstrip("/"),
             region=region,
             base_url=base,
-            resolution=os.getenv("VIDEOGEN_DEFAULT_RESOLUTION", "720P"),
+            resolution=(
+                os.getenv("SPARK_VIDEO_RESOLUTION")
+                or os.getenv("VIDEOGEN_DEFAULT_RESOLUTION")
+                or "720P"
+            ).strip(),
             ratio=os.getenv("VIDEOGEN_DEFAULT_RATIO", "16:9"),
             clip_duration=int(os.getenv("VIDEOGEN_DEFAULT_CLIP_DURATION", "15")),
             long_confirm_s=int(os.getenv("VIDEOGEN_LONG_CONFIRM_S", "180")),

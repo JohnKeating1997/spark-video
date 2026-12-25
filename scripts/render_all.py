@@ -540,6 +540,30 @@ def _should_render(shot_id: str, state: dict, *, mode: str) -> bool:
     return True
 
 
+def _normalise_resolution(value: str | None) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if len(text) >= 2 and text[-1] in ("p", "P") and text[:-1].isdigit():
+        return text[:-1] + "P"
+    return text
+
+
+def _resolve_resolution(cli_resolution: str | None, sb_raw: dict) -> str:
+    for candidate in (
+        cli_resolution,
+        sb_raw.get("resolution") if isinstance(sb_raw, dict) else None,
+        os.environ.get("SPARK_VIDEO_RESOLUTION"),
+        os.environ.get("VIDEOGEN_DEFAULT_RESOLUTION"),
+    ):
+        norm = _normalise_resolution(candidate)
+        if norm:
+            return norm
+    return "720P"
+
+
 def _render_chain_group(
     group: list[str],
     ep_dir: Path,
@@ -555,6 +579,7 @@ def _render_chain_group(
     mode: str,
     target_shots: list[str] | None = None,
     ratio: str | None,
+    resolution: str | None,
     provider: str | None,
     no_review: bool,
     skip_animatic_gate: bool,
@@ -620,6 +645,8 @@ def _render_chain_group(
             cmd.extend(["--voice", voice_arg])
         if ratio:
             cmd.extend(["--ratio", ratio])
+        if resolution:
+            cmd.extend(["--resolution", resolution])
         if provider:
             cmd.extend(["--provider", provider])
         if no_review:
@@ -691,6 +718,10 @@ def main() -> int:
     ap.add_argument("--concurrency", type=int, default=None,
                     help="max parallel chain groups (default: SPARK_VIDEO_MAX_CONCURRENCY or 4)")
     ap.add_argument("--ratio", default=None, help="aspect ratio override (e.g. 9:16)")
+    ap.add_argument("--resolution", default=None,
+                    help="video resolution override (e.g. 720P, 1080P); defaults to "
+                         "storyboard.json resolution, then SPARK_VIDEO_RESOLUTION / "
+                         "VIDEOGEN_DEFAULT_RESOLUTION / 720P")
     ap.add_argument("--provider", default=None, help="provider override")
     ap.add_argument("--no-review", action="store_true", help="skip auto-review")
     ap.add_argument("--skip-animatic-gate", action="store_true",
@@ -737,8 +768,10 @@ def main() -> int:
         )
         return 2
 
-    sb = Storyboard.model_validate(json.loads(sb_path.read_text()))
+    sb_raw = json.loads(sb_path.read_text())
+    sb = Storyboard.model_validate(sb_raw)
     provider = args.provider or sb.provider
+    resolution = _resolve_resolution(args.resolution, sb_raw)
 
     cast_index = _build_cast_index(ep_dir)
     cast_voice_index = _build_cast_voice_index(ep_dir)
@@ -791,7 +824,8 @@ def main() -> int:
     total_shots = sum(len(g) for g in groups)
     print(f"[render_all] {total_shots} shots in {len(groups)} chain groups, "
           f"concurrency={max_workers}, mode={mode}, "
-          f"provider={provider or os.environ.get('SPARK_VIDEO_PROVIDER', 'bl')}")
+          f"provider={provider or os.environ.get('SPARK_VIDEO_PROVIDER', 'bl')}, "
+          f"resolution={resolution}")
 
     all_results = []
 
@@ -804,7 +838,7 @@ def main() -> int:
                 cast_index, cast_voice_index, set_index, prop_index,
                 animatic_index, state,
                 mode=mode, target_shots=args.shot or None,
-                ratio=args.ratio, provider=provider,
+                ratio=args.ratio, resolution=resolution, provider=provider,
                 no_review=args.no_review,
                 skip_animatic_gate=animatic_gate_skipped,
             )

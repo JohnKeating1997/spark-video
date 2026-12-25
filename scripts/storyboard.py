@@ -362,6 +362,49 @@ def _extract_names(manifest: dict | None) -> set[str]:
     return set()
 
 
+def _normalise_resolution(value: str | None) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if len(text) >= 2 and text[-1] in ("p", "P") and text[:-1].isdigit():
+        return text[:-1] + "P"
+    return text
+
+
+def _lore_default_resolution(ep_dir: Path) -> str | None:
+    lore_path = ep_dir.parent / "lore.md"
+    if not lore_path.exists():
+        return None
+    try:
+        text = lore_path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    if not text.startswith("---"):
+        return None
+    for line in text.splitlines()[1:]:
+        if line.strip() == "---":
+            break
+        if line.startswith("default_resolution:"):
+            raw = line.split(":", 1)[1].strip().strip("\"'")
+            return _normalise_resolution(raw)
+    return None
+
+
+def _resolve_compile_resolution(cli_resolution: str | None, ep_dir: Path) -> str:
+    for candidate in (
+        cli_resolution,
+        os.environ.get("SPARK_VIDEO_RESOLUTION"),
+        os.environ.get("VIDEOGEN_DEFAULT_RESOLUTION"),
+        _lore_default_resolution(ep_dir),
+    ):
+        norm = _normalise_resolution(candidate)
+        if norm:
+            return norm
+    return "720P"
+
+
 # ------------------------------------------------------------------- compile
 
 def cmd_compile(args: argparse.Namespace) -> int:
@@ -405,12 +448,14 @@ def cmd_compile(args: argparse.Namespace) -> int:
         scenes.append(frag["scene"])
         shots.extend(frag["shots"])
 
+    resolution = _resolve_compile_resolution(args.resolution, ep_dir)
     sb_data = {
         "title": proj or "untitled",
         "scenes": scenes,
         "shots": shots,
         "mode": args.mode,
         "provider": args.provider,
+        "resolution": resolution,
     }
     if args.narrator_voice:
         sb_data["narrator_voice"] = args.narrator_voice
@@ -1023,6 +1068,10 @@ def main() -> int:
     p_cmp.add_argument("--mode", choices=["drama", "narration"], default="drama")
     p_cmp.add_argument("--provider", default=None,
                        help="default: $SPARK_VIDEO_PROVIDER or 'bl'")
+    p_cmp.add_argument("--resolution", default=None,
+                       help="video resolution (e.g. 720P, 1080P); default: "
+                            "$SPARK_VIDEO_RESOLUTION / $VIDEOGEN_DEFAULT_RESOLUTION / "
+                            "lore default_resolution / 720P")
     p_cmp.add_argument("--narrator-voice", default=None)
     p_cmp.set_defaults(fn=cmd_compile)
 
