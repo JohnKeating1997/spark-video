@@ -363,14 +363,65 @@ def _extract_sent_prompt(rec: dict) -> str | None:
     return None
 
 
+_BL_GLOBAL_VALUE_FLAGS = {
+    "--output", "--timeout", "--config", "--biz-from",
+    "--api-key", "--base-url",
+}
+_BL_GLOBAL_BOOL_FLAGS = {
+    "--introspect", "--quiet", "--verbose", "--dry-run", "--help", "--version",
+}
+
+
+def _bl_subcommands(cmd: list) -> list[str]:
+    """Return positional subcommand tokens after ``bl``, skipping global flags."""
+    if not isinstance(cmd, list) or not cmd or cmd[0] != "bl":
+        return []
+    subs: list[str] = []
+    i = 1
+    while i < len(cmd):
+        tok = str(cmd[i])
+        if not subs:
+            if tok in _BL_GLOBAL_VALUE_FLAGS:
+                i += 2
+                continue
+            if any(tok.startswith(f + "=") for f in _BL_GLOBAL_VALUE_FLAGS):
+                i += 1
+                continue
+            if tok in _BL_GLOBAL_BOOL_FLAGS:
+                i += 1
+                continue
+        if tok.startswith("-"):
+            break
+        subs.append(tok)
+        i += 1
+    return subs
+
+
+def _infer_call_kind(rec: dict) -> str:
+    k = rec.get("kind")
+    if k:
+        return str(k)
+    cmd = rec.get("cmd")
+    if isinstance(cmd, list) and cmd:
+        if cmd[0] == "bl":
+            subs = _bl_subcommands(cmd)
+            if len(subs) >= 2:
+                return f"bl_{subs[0]}_{subs[1]}"
+            if len(subs) == 1:
+                return f"bl_{subs[0]}"
+        elif cmd[0] == "openai" and len(cmd) >= 3 and cmd[1] == "images":
+            return f"openai_image_{cmd[2]}"
+    return "?"
+
+
 def _is_video_render_record(rec: dict) -> bool:
     """Best-effort: does this log record correspond to a video render submit?"""
     k = (rec.get("kind") or "").lower()
     if k in {"video_submit", "video_render", "video"}:
         return True
-    cmd = rec.get("cmd")
-    if isinstance(cmd, list) and len(cmd) >= 3 and cmd[0] == "bl" and cmd[1] == "video":
-        return cmd[2] in {"generate", "ref", "edit"}
+    subs = _bl_subcommands(rec.get("cmd"))
+    if len(subs) >= 2 and subs[0] == "video":
+        return subs[1] in {"generate", "ref", "edit"}
     return False
 
 
@@ -412,13 +463,7 @@ def _collect_calls(ep_dir: Path) -> dict:
             slot["duration_ms"] += float(d)
         except (TypeError, ValueError):
             pass
-        k = rec.get("kind")
-        if not k:
-            cmd = rec.get("cmd")
-            if isinstance(cmd, list) and len(cmd) >= 3 and cmd[0] == "bl":
-                k = f"bl_{cmd[1]}_{cmd[2]}"
-            else:
-                k = "?"
+        k = _infer_call_kind(rec)
         slot["kinds"][k] = slot["kinds"].get(k, 0) + 1
 
         if _is_video_render_record(rec):
@@ -830,7 +875,7 @@ if (!shotKeys.length) {{
     <table><thead><tr><th>shot</th><th>count</th><th>duration</th><th>kinds</th></tr></thead><tbody>${{rows}}</tbody></table>`;
   document.querySelectorAll('.calls tr.row').forEach(r => r.addEventListener('click', () => {{
     const sid = r.dataset.shot;
-    const recs = (calls.raw||[]).filter(x => (x.shot_id||'_project_')===sid);
+    const recs = (calls.raw||[]).filter(x => (x.shot_id||x.shot||'_project_')===sid);
     $('modal-body').textContent = JSON.stringify(recs, null, 2);
     $('modal').classList.add('open');
   }}));
