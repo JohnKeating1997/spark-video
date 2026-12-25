@@ -373,7 +373,7 @@ def _normalise_resolution(value: str | None) -> str | None:
     return text
 
 
-def _lore_default_resolution(ep_dir: Path) -> str | None:
+def _lore_front_value(ep_dir: Path, key: str) -> str | None:
     lore_path = ep_dir.parent / "lore.md"
     if not lore_path.exists():
         return None
@@ -383,13 +383,30 @@ def _lore_default_resolution(ep_dir: Path) -> str | None:
         return None
     if not text.startswith("---"):
         return None
+    prefix = f"{key}:"
     for line in text.splitlines()[1:]:
         if line.strip() == "---":
             break
-        if line.startswith("default_resolution:"):
+        if line.startswith(prefix):
             raw = line.split(":", 1)[1].strip().strip("\"'")
-            return _normalise_resolution(raw)
+            return raw or None
     return None
+
+
+def _lore_default_resolution(ep_dir: Path) -> str | None:
+    return _normalise_resolution(_lore_front_value(ep_dir, "default_resolution"))
+
+
+def _resolve_compile_ratio(cli_ratio: str | None, ep_dir: Path) -> str:
+    for candidate in (
+        cli_ratio,
+        os.environ.get("SPARK_VIDEO_RATIO"),
+        os.environ.get("VIDEOGEN_DEFAULT_RATIO"),
+        _lore_front_value(ep_dir, "default_ratio"),
+    ):
+        if candidate and str(candidate).strip():
+            return str(candidate).strip()
+    return "16:9"
 
 
 def _resolve_compile_resolution(cli_resolution: str | None, ep_dir: Path) -> str:
@@ -449,6 +466,7 @@ def cmd_compile(args: argparse.Namespace) -> int:
         shots.extend(frag["shots"])
 
     resolution = _resolve_compile_resolution(args.resolution, ep_dir)
+    ratio = _resolve_compile_ratio(args.ratio, ep_dir)
     sb_data = {
         "title": proj or "untitled",
         "scenes": scenes,
@@ -456,6 +474,7 @@ def cmd_compile(args: argparse.Namespace) -> int:
         "mode": args.mode,
         "provider": args.provider,
         "resolution": resolution,
+        "ratio": ratio,
     }
     if args.narrator_voice:
         sb_data["narrator_voice"] = args.narrator_voice
@@ -1072,6 +1091,10 @@ def main() -> int:
                        help="video resolution (e.g. 720P, 1080P); default: "
                             "$SPARK_VIDEO_RESOLUTION / $VIDEOGEN_DEFAULT_RESOLUTION / "
                             "lore default_resolution / 720P")
+    p_cmp.add_argument("--ratio", default=None,
+                       help="aspect ratio (e.g. 9:16, 16:9); default: "
+                            "$SPARK_VIDEO_RATIO / $VIDEOGEN_DEFAULT_RATIO / "
+                            "lore default_ratio / 16:9")
     p_cmp.add_argument("--narrator-voice", default=None)
     p_cmp.set_defaults(fn=cmd_compile)
 
