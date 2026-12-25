@@ -540,6 +540,23 @@ def _should_render(shot_id: str, state: dict, *, mode: str) -> bool:
     return True
 
 
+def _resolve_shot_extra_ref(ep_dir: Path, raw: str) -> str | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    raw = raw.strip()
+    if _is_remote_media_ref(raw):
+        return raw
+    p = Path(raw).expanduser()
+    candidates = [p] if p.is_absolute() else [ep_dir / p, ep_dir.parent / p, p]
+    for c in candidates:
+        try:
+            if c.exists():
+                return str(c.resolve())
+        except OSError:
+            continue
+    return None
+
+
 def _render_chain_group(
     group: list[str],
     ep_dir: Path,
@@ -584,19 +601,41 @@ def _render_chain_group(
         media = _resolve_media(
             shot, scenes_by_id, cast_index, set_index, prop_index, animatic_index
         )
+        ref_videos = [
+            ref for raw in (getattr(shot, "ref_videos", None) or [])
+            if (ref := _resolve_shot_extra_ref(ep_dir, raw))
+        ]
+        if ref_videos:
+            media.extend(ref_videos)
+        extra_audios = [
+            ref for raw in (getattr(shot, "ref_audios", None) or [])
+            if (ref := _resolve_shot_extra_ref(ep_dir, raw))
+        ]
         voice_entries = _resolve_voice_media_entries(shot, cast_voice_index)
         provider_name = _normalise_provider_name(
             provider or os.environ.get("SPARK_VIDEO_PROVIDER", "bl")
         )
         voice_arg: str | None = None
         voice_refs = [ref for _, ref in voice_entries]
+        for a in extra_audios:
+            if a not in voice_refs:
+                voice_refs.append(a)
         if voice_refs:
             if provider_name == "seedance2":
-                voice_refs = _fit_seedance_voice_refs(ep_dir, shot_id, voice_entries)
-                media.extend(voice_refs)
+                if voice_entries:
+                    fitted = _fit_seedance_voice_refs(ep_dir, shot_id, voice_entries)
+                    media.extend(fitted)
+                for a in extra_audios:
+                    if a not in media:
+                        media.append(a)
+            elif provider_name == "bl":
+                voice_arg = voice_refs[0]
+                for a in voice_refs[1:]:
+                    if a not in media:
+                        media.append(a)
             else:
                 voice_arg = voice_refs[0]
-        render_kind = "r2v" if has_animatic_reference else shot.kind
+        render_kind = "r2v" if (has_animatic_reference or ref_videos or extra_audios) else shot.kind
         render_prompt = _with_storyboard_reference_note(
             shot.prompt, has_animatic_reference
         )

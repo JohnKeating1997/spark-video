@@ -190,6 +190,20 @@ class Shot(BaseModel):
 
     seed: int | None = None
     candidates: int = Field(default=1, ge=1, le=4, description="N candidate renders per shot")
+    ref_videos: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Optional local paths or URLs of trimmed reference videos for r2v "
+            "(passed as --ref-video on bl/happywan)."
+        ),
+    )
+    ref_audios: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Optional local paths or URLs of trimmed reference audio clips for r2v "
+            "(passed as reference audio / --image-voice / --video-voice)."
+        ),
+    )
 
     set_id: str | None = Field(
         default=None,
